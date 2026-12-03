@@ -24,20 +24,19 @@ static int player_nr;
 static int lab_pos = -1;    //실험실 노드의 위치 (보드 파일에서 처음 나오는 실험실)
 
 
-typedef struct {
-    int credit;
-    int energy;
-    int position;
-    char name[MAX_CHARNAME];
-    int isGraduate;
-    int inExperiment;       //실험중 상태 (1 : 실험중, 0 : 아님)
-    int expThreshold;       //실험 성공 기준값
-} smm_player_t;
-
-smm_player_t* player;   //플레이어 배열 (플레이어 수 입력 후 동적 할당)
+//플레이어 상태 (구조체 정의는 smm_object.c에서만 하므로 항목별 배열로 관리, 플레이어 수 입력 후 동적 할당)
+static char (*player_name)[MAX_CHARNAME];   //이름
+static int* player_credit;                  //누적 학점
+static int* player_energy;                  //현재 에너지
+static int* player_position;                //현재 위치 (노드 번호)
+static int* player_isGraduate;              //졸업 여부 (1 : 졸업)
+static int* player_inExperiment;            //실험중 상태 (1 : 실험중, 0 : 아님)
+static int* player_expThreshold;            //실험 성공 기준값
 
 
 //function prototypes
+int allocPlayers(int n); //allocate player status arrays for n players (0 : succeeded, -1 : failed)
+void freePlayers(void); //free player status arrays
 int isGraduated(void); //check if any player is graduated
 void generatePlayers(int n, int initEnergy); //generate a new player
 void printGrades(int player_no); //print grade history of the player
@@ -50,13 +49,56 @@ void tryExperiment(int player_no, int die_result); //experiment trial at the lab
 void actionNode(int player_no); //action code when a player stays at a node
 
 
+//플레이어 수만큼 상태 배열 할당 (성공 0, 실패 -1)
+int allocPlayers(int n)
+{
+    player_name = malloc(n * sizeof(*player_name));
+    player_credit = (int*)malloc(n * sizeof(int));
+    player_energy = (int*)malloc(n * sizeof(int));
+    player_position = (int*)malloc(n * sizeof(int));
+    player_isGraduate = (int*)malloc(n * sizeof(int));
+    player_inExperiment = (int*)malloc(n * sizeof(int));
+    player_expThreshold = (int*)malloc(n * sizeof(int));
+
+    if (player_name == NULL || player_credit == NULL || player_energy == NULL ||
+        player_position == NULL || player_isGraduate == NULL ||
+        player_inExperiment == NULL || player_expThreshold == NULL)
+    {
+        freePlayers();
+        return -1;
+    }
+
+    return 0;
+}
+
+//플레이어 상태 배열 해제 (free(NULL)은 아무 일도 하지 않으므로 일부만 할당된 경우도 안전)
+void freePlayers(void)
+{
+    free(player_name);
+    free(player_credit);
+    free(player_energy);
+    free(player_position);
+    free(player_isGraduate);
+    free(player_inExperiment);
+    free(player_expThreshold);
+
+    player_name = NULL;
+    player_credit = NULL;
+    player_energy = NULL;
+    player_position = NULL;
+    player_isGraduate = NULL;
+    player_inExperiment = NULL;
+    player_expThreshold = NULL;
+}
+
+
 //졸업한 플레이어가 있으면 그 번호, 없으면 -1
 int isGraduated(void)
 {
     int i;
     for (i=0;i<player_nr;i++)
     {
-        if (player[i].isGraduate)
+        if (player_isGraduate[i])
             return i;
     }
     return -1;
@@ -89,16 +131,16 @@ void generatePlayers(int n, int initEnergy)
     for (i=0;i<n;i++)
     {
         printf("Input player %i's name: ", i+1);
-        if (scanf("%199s", player[i].name) != 1)
+        if (scanf("%199s", player_name[i]) != 1)
             exit(0);
         flushInput();
 
-        player[i].credit = 0;
-        player[i].energy = initEnergy;
-        player[i].position = 0;
-        player[i].isGraduate = 0;
-        player[i].inExperiment = 0;
-        player[i].expThreshold = 0;
+        player_credit[i] = 0;
+        player_energy[i] = initEnergy;
+        player_position[i] = 0;
+        player_isGraduate[i] = 0;
+        player_inExperiment[i] = 0;
+        player_expThreshold[i] = 0;
     }
 }
 
@@ -111,12 +153,12 @@ void printPlayerStatus(void)
     for (i=0;i<player_nr;i++)
     {
         printf("%s : credit %i, energy %i, position %i (%s)%s\n",
-               player[i].name,
-               player[i].credit,
-               player[i].energy,
-               player[i].position,
-               smmObj_getNodeGradeName(smmdb_getData(LISTNO_NODE, player[i].position)),
-               player[i].inExperiment ? " [in experiment]" : "");
+               player_name[i],
+               player_credit[i],
+               player_energy[i],
+               player_position[i],
+               smmObj_getNodeGradeName(smmdb_getData(LISTNO_NODE, player_position[i])),
+               player_inExperiment[i] ? " [in experiment]" : "");
     }
     printf("===================================================================\n");
 }
@@ -152,7 +194,7 @@ void printGrades(int player_no)
     int i;
     int len = smmdb_len(LISTNO_OFFSET_GRADE + player_no);
 
-    printf("\n------ %s's grades ------\n", player[player_no].name);
+    printf("\n------ %s's grades ------\n", player_name[player_no]);
     for (i=0;i<len;i++)
     {
         void* gradePtr = smmdb_getData(LISTNO_OFFSET_GRADE + player_no, i);
@@ -165,7 +207,7 @@ void printGrades(int player_no)
         printf("(no lecture taken yet)\n");
     else
         printf("total credit : %i, average grade : %.2f / 4.3\n",
-               player[player_no].credit, calcAverageGrade(player_no));
+               player_credit[player_no], calcAverageGrade(player_no));
     printf("-------------------------\n");
 }
 
@@ -193,24 +235,24 @@ void goForward(int player_no, int step)
     int i;
     int homeCharge = 0;
 
-    printf("%s : %s", player[player_no].name,
-           smmObj_getNodeGradeName(smmdb_getData(LISTNO_NODE, player[player_no].position)));
+    printf("%s : %s", player_name[player_no],
+           smmObj_getNodeGradeName(smmdb_getData(LISTNO_NODE, player_position[player_no])));
 
     for (i=0;i<step;i++)
     {
         //마지막 노드의 다음은 첫 번째 노드(집)
-        player[player_no].position = (player[player_no].position + 1) % board_nr;
-        printf(" -> %s", smmObj_getNodeGradeName(smmdb_getData(LISTNO_NODE, player[player_no].position)));
+        player_position[player_no] = (player_position[player_no] + 1) % board_nr;
+        printf(" -> %s", smmObj_getNodeGradeName(smmdb_getData(LISTNO_NODE, player_position[player_no])));
 
-        if (player[player_no].position == 0)
+        if (player_position[player_no] == 0)
         {
             //집 : 지나가는 순간 보충 에너지만큼 더해짐
             homeCharge += smmObj_getNodeGradeEnergy(smmdb_getData(LISTNO_NODE, 0));
 
             //졸업 학점 이상 + 집으로 이동 -> 게임 즉시 종료
-            if (player[player_no].credit >= GRADUATE_CREDIT)
+            if (player_credit[player_no] >= GRADUATE_CREDIT)
             {
-                player[player_no].isGraduate = 1;
+                player_isGraduate[player_no] = 1;
                 break;
             }
         }
@@ -219,8 +261,8 @@ void goForward(int player_no, int step)
 
     if (homeCharge > 0)
     {
-        player[player_no].energy += homeCharge;
-        printf(" -> passed home! energy +%i (now %i)\n", homeCharge, player[player_no].energy);
+        player_energy[player_no] += homeCharge;
+        printf(" -> passed home! energy +%i (now %i)\n", homeCharge, player_energy[player_no]);
     }
 }
 
@@ -231,7 +273,7 @@ int rolldie(int player_no)
 
     while (1)
     {
-        printf("\n[%s's turn] Press Enter to roll a die (g : see grades, q : quit) : ", player[player_no].name);
+        printf("\n[%s's turn] Press Enter to roll a die (g : see grades, q : quit) : ", player_name[player_no]);
         c = getInputChar();
 
         if (c == 'q')
@@ -254,19 +296,19 @@ void tryExperiment(int player_no, int die_result)
     void* labPtr = smmdb_getData(LISTNO_NODE, lab_pos);
     int cost = smmObj_getNodeGradeEnergy(labPtr);
 
-    player[player_no].energy -= cost;
+    player_energy[player_no] -= cost;
     printf(" -> experiment at %s : die %i (need %i or more), energy -%i (now %i)\n",
-           smmObj_getNodeGradeName(labPtr), die_result, player[player_no].expThreshold,
-           cost, player[player_no].energy);
+           smmObj_getNodeGradeName(labPtr), die_result, player_expThreshold[player_no],
+           cost, player_energy[player_no]);
 
-    if (die_result >= player[player_no].expThreshold)
+    if (die_result >= player_expThreshold[player_no])
     {
-        player[player_no].inExperiment = 0;
-        printf(" -> experiment succeeded! %s can move from the next turn.\n", player[player_no].name);
+        player_inExperiment[player_no] = 0;
+        printf(" -> experiment succeeded! %s can move from the next turn.\n", player_name[player_no]);
     }
     else
     {
-        printf(" -> experiment failed... %s stays at the laboratory.\n", player[player_no].name);
+        printf(" -> experiment failed... %s stays at the laboratory.\n", player_name[player_no]);
     }
 }
 
@@ -274,7 +316,7 @@ void tryExperiment(int player_no, int die_result)
 //action code when a player stays at a node
 void actionNode(int player_no)
 {
-    void* nodePtr = smmdb_getData(LISTNO_NODE, player[player_no].position);
+    void* nodePtr = smmdb_getData(LISTNO_NODE, player_position[player_no]);
     int type = smmObj_getNodeGradeType(nodePtr);
     char* name = smmObj_getNodeGradeName(nodePtr);
     int credit = smmObj_getNodeGradeCredit(nodePtr);
@@ -294,10 +336,10 @@ void actionNode(int player_no)
                 printf(" -> already taken this lecture.\n");
                 break;
             }
-            if (player[player_no].energy < energy)
+            if (player_energy[player_no] < energy)
             {
                 printf(" -> not enough energy to take this lecture (current %i, needed %i)\n",
-                       player[player_no].energy, energy);
+                       player_energy[player_no], energy);
                 break;
             }
 
@@ -314,8 +356,8 @@ void actionNode(int player_no)
                 void* gradePtr = smmObj_genNodeGradeObj(name, type, credit, energy, grade);
                 smmdb_addTail(LISTNO_OFFSET_GRADE + player_no, gradePtr);
 
-                player[player_no].credit += credit;
-                player[player_no].energy -= energy;
+                player_credit[player_no] += credit;
+                player_energy[player_no] -= energy;
                 printf(" -> took %s : grade %s (credit +%i, energy -%i)\n",
                        name, smmObj_getGradeName(grade), credit, energy);
             }
@@ -328,8 +370,8 @@ void actionNode(int player_no)
 
         //식당 : 보충 에너지만큼 더해짐
         case SMMNODE_TYPE_RESTAURANT:
-            player[player_no].energy += energy;
-            printf(" -> energy +%i (now %i)\n", energy, player[player_no].energy);
+            player_energy[player_no] += energy;
+            printf(" -> energy +%i (now %i)\n", energy, player_energy[player_no]);
             break;
 
         //실험실 : 단순히 머무르는 것으로는 실험중 상태가 되지 않음
@@ -348,12 +390,12 @@ void actionNode(int player_no)
                 printf(" -> [WARNING] there is no laboratory on the board.\n");
                 break;
             }
-            player[player_no].inExperiment = 1;
-            player[player_no].expThreshold = rand()%MAX_DIE + 1;
-            player[player_no].position = lab_pos;
+            player_inExperiment[player_no] = 1;
+            player_expThreshold[player_no] = rand()%MAX_DIE + 1;
+            player_position[player_no] = lab_pos;
             printf(" -> experiment time! move to %s (need %i or more to finish)\n",
                    smmObj_getNodeGradeName(smmdb_getData(LISTNO_NODE, lab_pos)),
-                   player[player_no].expThreshold);
+                   player_expThreshold[player_no]);
             break;
 
         //보충 찬스 : 음식카드를 한 장 랜덤으로 골라 보충 에너지를 더함
@@ -362,9 +404,9 @@ void actionNode(int player_no)
             void* foodPtr = smmdb_getData(LISTNO_FOODCARD, rand()%food_nr);
             int foodEnergy = smmObj_getNodeGradeEnergy(foodPtr);
 
-            player[player_no].energy += foodEnergy;
+            player_energy[player_no] += foodEnergy;
             printf(" -> food card : %s! energy %+i (now %i)\n",
-                   smmObj_getNodeGradeName(foodPtr), foodEnergy, player[player_no].energy);
+                   smmObj_getNodeGradeName(foodPtr), foodEnergy, player_energy[player_no]);
             break;
         }
 
@@ -510,8 +552,7 @@ int main(int argc, const char * argv[]) {
     while (player_nr <= 0 || player_nr > MAX_PLAYER);    //상한 : smm_database.c의 수강 이력 리스트 개수
 
     //입력받은 플레이어 수만큼 메모리 할당
-    player = (smm_player_t*)malloc(player_nr * sizeof(smm_player_t));
-    if (player == NULL)
+    if (allocPlayers(player_nr) != 0)
     {
         printf("[ERROR] failed to allocate memory for %i players.\n", player_nr);
         return -1;
@@ -538,7 +579,7 @@ int main(int argc, const char * argv[]) {
         }
         printf(" --> die result : %i\n", die_result);
 
-        if (player[turn].inExperiment)
+        if (player_inExperiment[turn])
         {
             //실험중 : 주사위로 실험 시도 (이동하지 않음)
             tryExperiment(turn, die_result);
@@ -549,7 +590,7 @@ int main(int argc, const char * argv[]) {
             goForward(turn, die_result);
 
             //4-4. take action at the destination node of the board (졸업으로 끝나면 생략)
-            if (!player[turn].isGraduate)
+            if (!player_isGraduate[turn])
                 actionNode(turn);
         }
 
@@ -563,12 +604,12 @@ int main(int argc, const char * argv[]) {
     if (winner >= 0)
     {
         printf("\n\n*******************************************************************\n");
-        printf("  %s graduated with %i credits! GAME OVER\n", player[winner].name, player[winner].credit);
+        printf("  %s graduated with %i credits! GAME OVER\n", player_name[winner], player_credit[winner]);
         printf("*******************************************************************\n");
         printGrades(winner);
     }
 
-    free(player);
+    freePlayers();
 
     return 0;
 }
